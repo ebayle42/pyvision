@@ -168,6 +168,53 @@ def gitignore_ignores(text: str, name: str) -> bool:
     return ignored
 
 
+SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop",
+                     "clear", "sort", "reverse", "__setitem__",
+                     "__delitem__", "__iadd__"}
+
+
+def sys_path_mutations(tree: "A.ast.AST", f: str) -> list[str]:
+    """Liste les modifications réelles de sys.path (sans exécuter)."""
+    ast = A.ast
+    # Noms qui désignent vraiment sys.path : « sys.path » et les alias
+    # créés par « from sys import path [as x] » ou « x = sys.path ».
+    aliases = {"sys.path"}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module == "sys":
+            for a in n.names:
+                if a.name == "path":
+                    aliases.add(a.asname or "path")
+        elif isinstance(n, ast.Assign) and \
+                ast.unparse(n.value) == "sys.path":
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    aliases.add(t.id)
+
+    def is_sys_path(node: "A.ast.AST") -> bool:
+        return ast.unparse(node) in aliases
+
+    bad = []
+    for n in ast.walk(tree):
+        hit = False
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            hit = (n.func.attr in SYS_PATH_MUTATORS
+                   and is_sys_path(n.func.value))
+        elif isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign,
+                            ast.Delete)):
+            ts = n.targets if isinstance(n, (ast.Assign, ast.Delete)) \
+                else [n.target]
+            for t in ts:
+                if isinstance(t, ast.Subscript):
+                    hit = hit or is_sys_path(t.value)
+                elif ast.unparse(t) == "sys.path":
+                    hit = True
+                elif isinstance(n, ast.AugAssign) and is_sys_path(t):
+                    hit = True
+        if hit:
+            bad.append("%s:%d %s" % (f, n.lineno, ast.unparse(n)))
+    return bad
+
+
 class M05Exercise(Exercise):
     type_hints = "required"
     forbidden = {"eval", "exec"}
@@ -177,24 +224,7 @@ class M05Exercise(Exercise):
         for f in self.files:
             if not f.endswith(".py"):
                 continue
-            tree = ctx.tree(f)
-            for n in A.ast.walk(tree):
-                target = None
-                if isinstance(n, A.ast.Call) and isinstance(
-                        n.func, A.ast.Attribute):
-                    target = n.func.value
-                elif isinstance(n, (A.ast.Assign, A.ast.AugAssign)):
-                    ts = n.targets if isinstance(n, A.ast.Assign) \
-                        else [n.target]
-                    for t in ts:
-                        if isinstance(t, A.ast.Subscript):
-                            t = t.value
-                        if A.ast.unparse(t) in ("sys.path", "path"):
-                            bad.append("%s:%d %s" % (f, n.lineno,
-                                                     A.ast.unparse(n)))
-                if target is not None and A.ast.unparse(target) in (
-                        "sys.path",):
-                    bad.append("%s:%d %s" % (f, n.lineno, A.ast.unparse(n)))
+            bad.extend(sys_path_mutations(ctx.tree(f), f))
         if bad:
             ctx.ko("sys.path modifié", SYS_PATH_RULE, got="\n".join(bad))
         self.run_checks(ctx)

@@ -11,8 +11,9 @@ DEFAULTS = {"MATRIX_MODE": "development",
 
 
 def load_config() -> dict[str, str]:
-    load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             ".env"))
+    # Variable locale nommée « path » : ne doit pas être prise pour sys.path
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    load_dotenv(path)
     config: dict[str, str] = {}
     missing: list[str] = []
     for key, default in DEFAULTS.items():
